@@ -1,36 +1,67 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Vercel Swag Store
 
-## Getting Started
-
-First, run the development server:
+A fictional storefront built with **Next.js 16** to demonstrate modern React Server Component
+patterns: Cache Components (`use cache`), Suspense boundaries, Server Actions, and the split
+between static and dynamic data.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local   # add SWAG_API_BYPASS_TOKEN
+npm install
+npm run dev                  # http://localhost:3000
+npm run build && npm start   # production
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### API access token
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+The Swag Store API is protected by Vercel Deployment Protection. Per the
+[API docs](https://vercel-swag-store-api.vercel.app/api/docs#description/introduction), every
+request must send the bypass token in the `x-vercel-protection-bypass` header; without it the API
+answers `403 Forbidden`. The token is issued together with the API base URL when the assignment
+starts, so it is **not committed** to this repository. Put it in `.env.local` as
+`SWAG_API_BYPASS_TOKEN` (see `.env.example`). It is only read on the server (`lib/api.ts`) and is
+never exposed to the browser.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Static vs. dynamic
 
-## Learn More
+Cache Components is enabled in `next.config.ts`. Every route is a **Partial Prerender**: a static
+shell served instantly, with dynamic holes streamed in behind `<Suspense>`.
 
-To learn more about Next.js, take a look at the following resources:
+| Where | Data | Strategy |
+| --- | --- | --- |
+| Home – featured products | catalog | `'use cache'` + `cacheLife('hours')` (`lib/products.ts`) |
+| Home – promo banner | random promotion per request | **uncached** fetch in `<Suspense>` |
+| Product – details, metadata | catalog | `'use cache'` + `generateStaticParams` (all products prerendered) |
+| Product – stock, quantity, Add to Cart | changes on every request | **uncached** fetch in `<Suspense>` (`components/purchase-panel.tsx`) |
+| Search – category options | categories | `'use cache'` + `cacheLife('days')` |
+| Search – results | `searchParams` | `'use cache'` keyed by `(query, category)`, rendered in a keyed `<Suspense>` |
+| Header – cart badge, `/cart` | per-visitor cookie | request-time (`cookies()`) in `<Suspense>` |
+| Footer – year | static | `'use cache'` so `new Date()` is baked into the shell |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Cart
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Server Actions (`app/actions/cart.ts`): `addToCart` (with `useActionState`), `updateCartItem`,
+  `removeCartItem`. They call `refresh()` so the dynamic parts (header badge, cart page) re-render.
+- The API identifies carts by an anonymous token. It is stored in an **httpOnly session cookie**
+  (no `maxAge`), so it survives refreshes/navigation within the browser session. If the API
+  reports the cart expired (24h inactivity), a new one is created transparently.
+- The quantity selector is bounded by the stock shown, and the Add to Cart button is disabled
+  when the product is out of stock.
 
-## Deploy on Vercel
+## Search
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The URL is the source of truth (`/search?q=…&category=…`), so refresh/share works and results are
+filtered on the server. The client controls (`components/search-controls.tsx`):
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- auto-search after **3+ characters**, debounced (400 ms), reset on every keystroke;
+- Enter / the Search button submits any query;
+- clearing the input removes `q` immediately (no stale results);
+- a transition spinner in the input + a skeleton in the results while searching.
+
+Up to 5 results are shown; with no query or category, a default set of products is shown.
+
+## Metadata
+
+Defaults (title template, description, Open Graph, Twitter, `metadataBase`) live in
+`app/layout.tsx`; each page overrides them via `lib/metadata.ts` (Open Graph is replaced, not
+merged, by pages, so the helper rebuilds it). Product pages use the product name/description/image.
+`app/opengraph-image.tsx` generates the default share image.
